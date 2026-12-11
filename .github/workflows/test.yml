@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -51,6 +51,8 @@ jobs:
             tox-env: py313-djmain
           - python-version: "3.14"
             tox-env: py314-djmain
+          - python-version: "3.15"
+            tox-env: py315-djmain
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

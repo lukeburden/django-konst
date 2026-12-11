@@ -17,11 +17,13 @@ syntactic sugar -- `apple.purpose.cooking` and group-membership checks like `app
 become explicit `==`/`in` checks -- in exchange for attributes that are visible to static analysis
 and IDE autocomplete (see [below](#migrating-away-from-django-konst)).
 
-**4.0.0 is the final planned release.** It exists to give existing dependents a version that works
-with currently-supported Python (3.10-3.14) and Django (5.2 LTS, 6.0) before you migrate away, not
-to signal ongoing feature development. See [Migrating away from django-konst](#migrating-away-from-django-konst)
-below for the modern equivalent of each feature. No further releases, bug fixes, or new Django/Python
-version support are planned; the repository will be archived at some point after this release.
+**4.0.0 is the final planned release.** It exists so existing dependents have a release that works
+with the Python and Django versions supported at the time (December 2026: Python 3.11-3.15 and
+Django 5.2 LTS, 6.0 and 6.1; see `pyproject.toml` and `tox.ini` for the exact tested combinations),
+giving you room to upgrade your stack while you migrate away -- not to signal ongoing feature
+development. See [Migrating away from django-konst](#migrating-away-from-django-konst) for the
+modern equivalent of each feature. No further releases, bug fixes, or new Django/Python version
+support are planned; the repository will be archived at some point after this release.
 
 ## django-konst
 
@@ -296,76 +298,111 @@ On that last point specifically: `django-konst` resolves things like `Apple.purp
 `apple.purpose.culinary` via `__getattr__` and runtime `setattr` calls -- those attributes don't
 exist until a `Constants(...)` call executes, so no static analyzer or IDE (mypy, pyright/Pylance,
 PyCharm) can see them, and you get no autocomplete and no "unknown attribute" errors on typos.
-`IntegerChoices`/`TextChoices` members are real, declared class attributes (`Purpose.COOKING` is
-just an enum member), so every type checker and IDE understands them for free, with no plugin or
+`IntegerChoices`/`TextChoices` members are real, declared class attributes (`Apple.Purpose.COOKING`
+is just an enum member), so every type checker and IDE understands them for free, with no plugin or
 extra tooling required.
 
-### Defining constants
+### Defining constants and model fields
+
+The README above recommends defining constants inside the model so they're namespaced; the
+equivalent is a nested `Choices` class:
 
 ```python
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
-class Purpose(models.IntegerChoices):
-    COOKING = 0, _("Cook me!")
-    EATING = 1, _("Eat me!")
-    JUICING = 2, _("Juice me!")
-    ORNAMENTAL = 3, _("Just look how pretty I am!")
 
-class Colour(models.TextChoices):
-    RED = "FF0000", _("red")
-    GREEN = "00FF00", _("green")
-    YELLOW = "FFFF80", _("yellow")
-    WHITE = "FFFFFF", _("white")
-```
-
-### Model fields
-
-No custom field class needed — `IntegerChoices`/`TextChoices` members *are* `int`/`str` instances,
-so a plain field with `choices=` does the job, and you get `get_purpose_display()` for free:
-
-```python
 class Apple(models.Model):
-    purpose = models.IntegerField(choices=Purpose.choices)
-    colour = models.CharField(choices=Colour.choices, max_length=6)
+    class Purpose(models.IntegerChoices):
+        COOKING = 0, _("Cook me!")
+        EATING = 1, _("Eat me!")
+        JUICING = 2, _("Juice me!")
+        ORNAMENTAL = 3, _("Just look how pretty I am!")
+
+    class Colour(models.TextChoices):
+        RED = "FF0000", _("red")
+        GREEN = "00FF00", _("green")
+        YELLOW = "FFFF80", _("yellow")
+        WHITE = "FFFFFF", _("white")
+
+    name = models.CharField(max_length=30)
+    purpose = models.PositiveSmallIntegerField(choices=Purpose.choices)
+    colour = models.CharField(choices=Colour.choices, max_length=30)
 ```
+
+No custom field class is needed -- `IntegerChoices`/`TextChoices` members *are* `int`/`str`
+instances, so a plain field with `choices=` does the job, and you get `get_purpose_display()` for
+free.
+
+Keep the same base field type and `max_length` as your existing fields (`ConstantChoiceField` is a
+`PositiveSmallIntegerField`, `ConstantChoiceCharField` is a `CharField`). Switching to
+`IntegerField`, or changing `max_length`, would generate a schema-altering migration on your table.
+
+### Existing migrations: do this before uninstalling django-konst
+
+Migrations you've already generated reference konst's field classes, for example
+`konst.models.fields.ConstantChoiceField(...)`, so `migrate` will fail with
+`ModuleNotFoundError: No module named 'konst'` as soon as the package is gone. Edit each affected
+migration:
+
+- replace `konst.models.fields.ConstantChoiceField(` with `models.PositiveSmallIntegerField(`
+- replace `konst.models.fields.ConstantChoiceCharField(` with `models.CharField(`
+- delete the `import konst.models.fields` line
+
+Both konst classes are direct subclasses of those Django fields, so the database columns are
+identical. Once your models and migrations are updated, `python manage.py makemigrations --check
+--dry-run` should report "No changes detected", and existing rows keep working unchanged. (This was
+checked against Django 5.2 with SQLite; confirm on your own database before deploying.)
 
 ### Using constants
 
 ```python
 apple.purpose == Apple.Purpose.COOKING  # rather than apple.purpose.cooking
 apple.purpose = Apple.Purpose.EATING
-apple.get_purpose_display()             # "Cook me!" -- Django provides this automatically
+apple.get_purpose_display()             # "Eat me!" -- Django provides this automatically
 ```
 
-There's no built-in equivalent of `ConstantGroup`; a plain set (optionally as a classmethod or
-module-level constant) covers it:
+The "Gotchas" section above no longer applies: values loaded from the database are plain
+`int`/`str`, which compare equal to the matching enum member, so even `apple.purpose = 1` followed
+by `apple.purpose == Apple.Purpose.EATING` just works.
+
+There's no built-in equivalent of `ConstantGroup`; a plain set covers it:
 
 ```python
-CULINARY_PURPOSES = {Purpose.COOKING, Purpose.EATING, Purpose.JUICING}
+class Apple(models.Model):
+    ...  # Purpose and the fields as above
 
-apple.purpose in CULINARY_PURPOSES  # rather than apple.purpose.culinary
+    CULINARY_PURPOSES = {Purpose.COOKING, Purpose.EATING, Purpose.JUICING}
+
+
+apple.purpose in Apple.CULINARY_PURPOSES  # rather than apple.purpose.culinary
 ```
 
 ### Forms
 
-Usually nothing to do — `ModelForm` generates the right field automatically from `choices=`. For a
-bare (non-model) form field: `forms.TypedChoiceField(choices=Purpose.choices, coerce=Purpose)`.
+Usually nothing to do -- `ModelForm` generates the right field automatically from `choices=`. For a
+bare (non-model) form field, the coercion differs by type, because form input arrives as a string:
+
+```python
+forms.TypedChoiceField(choices=Apple.Colour.choices, coerce=Apple.Colour)
+forms.TypedChoiceField(choices=Apple.Purpose.choices, coerce=lambda v: Apple.Purpose(int(v)))
+```
 
 ### JSON serialization
 
-Nothing to do — `IntegerChoices`/`TextChoices` members are plain `int`/`str` subclasses, so
+Nothing to do -- `IntegerChoices`/`TextChoices` members are plain `int`/`str` subclasses, so
 `json.dumps()` handles them natively. `django-konst`'s custom encoder isn't needed.
 
 ### DRF: exposing the member name instead of the raw value
 
-The one place stock DRF doesn't do quite what `konst.extras.drf.fields.ConstantChoiceField` did —
-expose `"cooking"` over the API rather than the raw `0` — is exposing an enum by its *name*. DRF
+The one place stock DRF doesn't do quite what `konst.extras.drf.fields.ConstantChoiceField` did --
+expose `"cooking"` over the API rather than the raw `0` -- is exposing an enum by its *name*. DRF
 doesn't ship a field for this, but it's a small enough one to own directly rather than depend on a
 library for. Copy this into your own codebase and adapt as needed:
 
 ```python
 from rest_framework.fields import Field
+
 
 class EnumNameField(Field):
     """Expose a Django Choices enum member by its name (e.g. "cooking") rather
@@ -392,8 +429,8 @@ class EnumNameField(Field):
 
 ```python
 class AppleSerializer(serializers.ModelSerializer):
-    purpose = EnumNameField(Purpose)
-    colour = EnumNameField(Colour)
+    purpose = EnumNameField(Apple.Purpose)
+    colour = EnumNameField(Apple.Colour)
 
     class Meta:
         model = Apple
@@ -401,21 +438,9 @@ class AppleSerializer(serializers.ModelSerializer):
 ```
 
 
-## Contribute
+## Contributing
 
-`django-konst` follows the [supported Python](https://endoflife.date/python) and [supported Django](https://www.djangoproject.com/download/) release lines, currently Python 3.10-3.14 against Django 5.2 (LTS) and 6.0. [GitHub Actions](https://github.com/lukeburden/django-konst/actions) runs the full matrix on every push and pull request, plus an allowed-to-fail job against Django's `main` branch to surface upcoming breakage early.
-
-### Environment Setup
-
-Tests run via [tox](https://tox.wiki/); install the Python versions listed in [tox.ini](tox.ini) with [pyenv](https://github.com/pyenv/pyenv), then:
-
-```bash
-pip install tox
-tox
-```
-
-This runs the linter (`ruff`) plus the full Python/Django test matrix. To run a single environment, e.g. Python 3.13 against Django 5.2:
-
-```bash
-tox -e py313-dj52
-```
+This project is no longer maintained, so issues and pull requests are unlikely to get a response;
+the code is MIT licensed, so please feel free to fork it. For reference, the tests run via
+[tox](https://tox.wiki/) (`pip install tox && tox`; the Python/Django matrix is in
+[tox.ini](tox.ini)) and CI is defined in [`.github/workflows/`](.github/workflows/).
